@@ -3,31 +3,63 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TiKTashkant</title>
+  <title>TiKTashkant — Katta Shahar</title>
   <style>
-    body { margin: 0; overflow: hidden; background: #7ec8ff; }
+    * { box-sizing: border-box; }
+    body { margin: 0; overflow: hidden; background: #7ec8ff; font-family: system-ui, -apple-system, sans-serif; }
     #hud {
-      position: fixed; top: 14px; left: 14px; color: #fff;
-      font-family: system-ui, sans-serif; background: rgba(15, 23, 42, 0.72);
-      padding: 10px 16px; border-radius: 10px; z-index: 10;
-      backdrop-filter: blur(6px);
+      position: fixed; top: 14px; left: 14px; z-index: 20;
+      color: #f8fafc; background: rgba(15, 23, 42, 0.78);
+      padding: 12px 16px; border-radius: 12px; backdrop-filter: blur(8px);
+      border: 1px solid rgba(255,255,255,0.12); min-width: 270px;
+    }
+    #hud .title { font-weight: 800; font-size: 16px; letter-spacing: 0.4px; color: #38bdf8; }
+    #hud .row { display: flex; justify-content: space-between; gap: 14px; margin-top: 6px; font-size: 13px; }
+    #hud .hint { margin-top: 8px; font-size: 11px; color: #cbd5e1; opacity: 0.9; }
+    #alert {
+      position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 30;
+      background: rgba(220, 38, 38, 0.92); color: #fff; padding: 8px 16px;
+      border-radius: 999px; font-weight: 700; font-size: 13px; display: none;
+    }
+    #minimap {
+      position: fixed; right: 14px; bottom: 14px; z-index: 20;
+      width: 176px; height: 176px; border-radius: 14px;
+      background: rgba(15, 23, 42, 0.85); border: 2px solid rgba(255,255,255,0.18);
     }
   </style>
 </head>
 <body>
   <div id="hud">
-    <b>TiKTashkant</b> | Tezlik: <span id="spd">0</span> km/h | Boshqaruv: W A S D yoki Strelkalar
+    <div class="title">TiKTashkant</div>
+    <div class="row">
+      <span>Tezlik: <b id="spd">0</b> km/h</span>
+      <span>Ball: <b id="score">0</b></span>
+      <span>Jarima: <b id="fine">0</b></span>
+    </div>
+    <div class="row">
+      <span>Chorraha: <b id="lightStatus">—</b></span>
+      <span>Kamera: <b id="camMode">Orqa</b></span>
+    </div>
+    <div class="hint">WASD/Strelka: Haydash · Space: Tormoz · C: Kamera · R: Qayta</div>
   </div>
+  <div id="alert">QIZIL CHIROQ / TEZLIK JARIMASI!</div>
+  <canvas id="minimap" width="176" height="176"></canvas>
 
   <script type="module">
     import * as THREE from 'https://unpkg.com/three@0.160.0/build/three.module.js';
 
-    const scene = new THREE.Scene();
-    const skyColor = new THREE.Color(0x7ec8ff);
-    scene.background = skyColor;
-    scene.fog = new THREE.FogExp2(0x9fd8ff, 0.0022);
+    // --- Shahar o'lchamlari ---
+    const BLOCK_SIZE = 76;
+    const ROAD_WIDTH = 18;
+    const GRID_N = 5; // -2, -1, 0, 1, 2 -> 5x5 ko'cha tarmog'i
+    const WORLD_SPAN = GRID_N * BLOCK_SIZE;
+    const HALF_SPAN = WORLD_SPAN / 2;
 
-    const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 1200);
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x7ec8ff);
+    scene.fog = new THREE.FogExp2(0x9fd8ff, 0.0018);
+
+    const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.2, 1600);
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(innerWidth, innerHeight);
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -35,173 +67,402 @@
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     document.body.appendChild(renderer.domElement);
 
-    // Yorug'lik
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x3f4d36, 0.9);
-    scene.add(hemiLight);
-
-    const sunLight = new THREE.DirectionalLight(0xfff3c4, 2.0);
-    sunLight.position.set(140, 180, -120);
+    // --- Yorug'lik va Quyosh ---
+    scene.add(new THREE.HemisphereLight(0xdbeafe, 0x334155, 0.85));
+    const sunLight = new THREE.DirectionalLight(0xfff4cc, 2.1);
+    sunLight.position.set(160, 220, -140);
     sunLight.castShadow = true;
     sunLight.shadow.mapSize.set(2048, 2048);
-    sunLight.shadow.camera.near = 20;
-    sunLight.shadow.camera.far = 550;
-    const d = 140;
-    sunLight.shadow.camera.left = -d;
-    sunLight.shadow.camera.right = d;
-    sunLight.shadow.camera.top = d;
-    sunLight.shadow.camera.bottom = -d;
+    const sd = 130;
+    sunLight.shadow.camera.left = -sd;
+    sunLight.shadow.camera.right = sd;
+    sunLight.shadow.camera.top = sd;
+    sunLight.shadow.camera.bottom = -sd;
+    sunLight.shadow.camera.far = 650;
     scene.add(sunLight);
+    scene.add(sunLight.target);
 
-    // Ko'rinadigan Quyosh + halo
-    const sunGroup = new THREE.Group();
     const sunMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(22, 32, 32),
+      new THREE.SphereGeometry(28, 24, 24),
       new THREE.MeshBasicMaterial({ color: 0xffe066, fog: false })
     );
-    sunGroup.add(sunMesh);
+    sunMesh.position.set(340, 360, -420);
+    scene.add(sunMesh);
 
-    const haloMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(34, 32, 32),
-      new THREE.MeshBasicMaterial({
-        color: 0xfff3b0,
-        transparent: true,
-        opacity: 0.25,
-        fog: false
-      })
-    );
-    sunGroup.add(haloMesh);
-    sunGroup.position.set(260, 290, -320);
-    scene.add(sunGroup);
-
-    // Bulutlar (bir nechta sharlardan yig'ilgan guruhlar)
+    // --- Bulutlar ---
     const clouds = [];
-    const cloudMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 1,
-      metalness: 0
-    });
-
-    function createCloud(x, y, z, scale = 1) {
-      const group = new THREE.Group();
-      const parts = [
-        [0, 0, 0, 12],
-        [10, -1, 2, 9],
-        [-10, -1.5, -1, 8.5],
-        [5, 4, -2, 8],
-        [-5, 3, 2, 7.5],
-        [0, -2, 7, 7]
-      ];
-      for (const [px, py, pz, r] of parts) {
-        const puff = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 16), cloudMat);
-        puff.position.set(px, py, pz);
-        group.add(puff);
+    const cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+    for (let i = 0; i < 36; i++) {
+      const g = new THREE.Group();
+      for (const [px, py, pz, r] of [[0,0,0,13],[11,-1,2,9.5],[-11,-1.5,-1,9],[5,4,-2,8.5],[-5,3,2,8]]) {
+        const p = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 12), cloudMat);
+        p.position.set(px, py, pz);
+        g.add(p);
       }
-      group.position.set(x, y, z);
-      group.scale.setScalar(scale);
-      scene.add(group);
-      clouds.push({
-        group,
-        speed: 2.2 + Math.random() * 2.5
-      });
+      g.position.set((Math.random()-0.5)*WORLD_SPAN*1.5, 85 + Math.random()*45, (Math.random()-0.5)*WORLD_SPAN*1.5);
+      const sc = 0.8 + Math.random()*1.3;
+      g.scale.setScalar(sc);
+      scene.add(g);
+      clouds.push({ g, speed: 2 + Math.random()*3 });
     }
 
-    for (let i = 0; i < 28; i++) {
-      const x = (Math.random() - 0.5) * 900;
-      const y = 75 + Math.random() * 45;
-      const z = (Math.random() - 0.5) * 900;
-      const scale = 0.8 + Math.random() * 1.4;
-      createCloud(x, y, z, scale);
-    }
-
-    // Yer va ko'cha
+    // --- Asfalt zamin ---
     const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(1400, 1400),
-      new THREE.MeshStandardMaterial({ color: 0x3b4d38, roughness: 0.95 })
+      new THREE.PlaneGeometry(WORLD_SPAN + 500, WORLD_SPAN + 500),
+      new THREE.MeshStandardMaterial({ color: 0x1f242d, roughness: 0.92 })
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     scene.add(ground);
 
-    const road = new THREE.Mesh(
-      new THREE.BoxGeometry(14, 0.08, 1200),
-      new THREE.MeshStandardMaterial({ color: 0x1e2229, roughness: 0.85 })
-    );
-    road.position.y = 0.04;
-    road.receiveShadow = true;
-    scene.add(road);
+    // Ko'cha chiziqlari (X va Z yo'nalishlarda)
+    const roadCoords = [];
+    for (let i = -2; i <= 2; i++) roadCoords.push(i * BLOCK_SIZE);
 
-    // O'rta chiziqlar
-    const lineGeo = new THREE.BoxGeometry(0.35, 0.04, 12);
-    const lineMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-    for (let z = -560; z <= 560; z += 28) {
-      const dash = new THREE.Mesh(lineGeo, lineMat);
-      dash.position.set(0, 0.1, z);
-      scene.add(dash);
+    const dashGeo = new THREE.BoxGeometry(0.3, 0.05, 6);
+    const dashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    for (const c of roadCoords) {
+      for (let t = -HALF_SPAN; t <= HALF_SPAN; t += 14) {
+        const d1 = new THREE.Mesh(dashGeo, dashMat);
+        d1.position.set(c, 0.04, t);
+        scene.add(d1);
+
+        const d2 = new THREE.Mesh(dashGeo, dashMat);
+        d2.rotation.y = Math.PI / 2;
+        d2.position.set(t, 0.04, c);
+        scene.add(d2);
+      }
     }
 
-    // Mashina
-    const car = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.BoxGeometry(2.2, 1.15, 4.4),
-      new THREE.MeshStandardMaterial({ color: 0x0ea5e9, metalness: 0.4, roughness: 0.3 })
-    );
-    body.position.y = 0.95;
-    body.castShadow = true;
-    car.add(body);
+    // --- Kvartallar, Binolar va Daraxtlar ---
+    const buildings = []; // { minX, maxX, minZ, maxZ }
+    const bColors = [0x94a3b8, 0x64748b, 0x475569, 0xd6d3d1, 0x78716c, 0x3b82f6, 0x0ea5e9];
+    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5c4033 });
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x2f6f44, roughness: 0.9 });
 
-    const cabin = new THREE.Mesh(
-      new THREE.BoxGeometry(1.75, 0.75, 2.2),
-      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.2 })
-    );
-    cabin.position.set(0, 1.8, -0.2);
-    cabin.castShadow = true;
-    car.add(cabin);
-    scene.add(car);
+    function addTree(x, z) {
+      const tree = new THREE.Group();
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.5, 2.6, 6), trunkMat);
+      trunk.position.y = 1.3;
+      trunk.castShadow = true;
+      const crown = new THREE.Mesh(new THREE.ConeGeometry(2.2, 5.2, 7), leafMat);
+      crown.position.y = 5.0;
+      crown.castShadow = true;
+      tree.add(trunk, crown);
+      tree.position.set(x, 0, z);
+      scene.add(tree);
+    }
 
-    // Boshqaruv
+    for (let gx = 0; gx < GRID_N - 1; gx++) {
+      for (let gz = 0; gz < GRID_N - 1; gz++) {
+        const cx = (roadCoords[gx] + roadCoords[gx + 1]) / 2;
+        const cz = (roadCoords[gz] + roadCoords[gz + 1]) / 2;
+        const plotSize = BLOCK_SIZE - ROAD_WIDTH;
+
+        // Maysa/trotuar blok
+        const block = new THREE.Mesh(
+          new THREE.BoxGeometry(plotSize, 0.35, plotSize),
+          new THREE.MeshStandardMaterial({ color: 0x3a4a3f, roughness: 0.95 })
+        );
+        block.position.set(cx, 0.175, cz);
+        block.receiveShadow = true;
+        scene.add(block);
+
+        // Har blokda 2-3 ta bino
+        const subCount = (gx + gz) % 2 === 0 ? 2 : 3;
+        for (let b = 0; b < subCount; b++) {
+          const w = 14 + Math.random() * 16;
+          const d = 14 + Math.random() * 16;
+          const h = 14 + Math.random() * 48;
+          const bx = cx + (Math.random() - 0.5) * (plotSize - w - 6);
+          const bz = cz + (Math.random() - 0.5) * (plotSize - d - 6);
+
+          const mat = new THREE.MeshStandardMaterial({
+            color: bColors[Math.floor(Math.random() * bColors.length)],
+            roughness: 0.65,
+            metalness: 0.15
+          });
+          const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+          mesh.position.set(bx, 0.35 + h / 2, bz);
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          scene.add(mesh);
+
+          buildings.push({ minX: bx - w/2, maxX: bx + w/2, minZ: bz - d/2, maxZ: bz + d/2 });
+        }
+
+        // Chetiga daraxtlar
+        addTree(cx - plotSize/2 + 2.5, cz);
+        addTree(cx + plotSize/2 - 2.5, cz);
+      }
+    }
+
+    // --- Svetoforlar (har chorrahada) ---
+    const intersections = [];
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.6, roughness: 0.4 });
+
+    for (const ix of roadCoords) {
+      for (const iz of roadCoords) {
+        const redMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+        const yelMat = new THREE.MeshBasicMaterial({ color: 0x334155 });
+        const grnMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 6.2, 8), poleMat);
+        pole.position.set(ix + ROAD_WIDTH/2 + 0.8, 3.1, iz - ROAD_WIDTH/2 - 0.8);
+        pole.castShadow = true;
+        scene.add(pole);
+
+        const box = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.3, 0.9), poleMat);
+        box.position.set(pole.position.x, 5.6, pole.position.z);
+        scene.add(box);
+
+        const rBulb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), redMat);
+        rBulb.position.set(box.position.x, 6.25, box.position.z + 0.48);
+        const yBulb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), yelMat);
+        yBulb.position.set(box.position.x, 5.6, box.position.z + 0.48);
+        const gBulb = new THREE.Mesh(new THREE.SphereGeometry(0.28, 10, 10), grnMat);
+        gBulb.position.set(box.position.x, 4.95, box.position.z + 0.48);
+        scene.add(rBulb, yBulb, gBulb);
+
+        intersections.push({
+          x: ix, z: iz,
+          phase: (Math.abs(ix) + Math.abs(iz)) * 0.04,
+          state: 'GREEN', // GREEN | YELLOW | RED
+          rBulb, yBulb, gBulb
+        });
+      }
+    }
+
+    // --- Mashina yasash funksiyasi ---
+    function makeCar(color, isPlayer = false) {
+      const car = new THREE.Group();
+      const chassis = new THREE.Mesh(
+        new THREE.BoxGeometry(2.2, 1.05, 4.5),
+        new THREE.MeshStandardMaterial({ color, metalness: 0.45, roughness: 0.28 })
+      );
+      chassis.position.y = 0.92;
+      chassis.castShadow = true;
+      car.add(chassis);
+
+      const cabin = new THREE.Mesh(
+        new THREE.BoxGeometry(1.78, 0.72, 2.2),
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.15, metalness: 0.3 })
+      );
+      cabin.position.set(0, 1.72, -0.2);
+      cabin.castShadow = true;
+      car.add(cabin);
+
+      const wheelGeo = new THREE.CylinderGeometry(0.46, 0.46, 0.36, 12);
+      wheelGeo.rotateZ(Math.PI / 2);
+      const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.9 });
+      for (const [wx, wy, wz] of [[-1.18,0.46,1.4],[1.18,0.46,1.4],[-1.18,0.46,-1.4],[1.18,0.46,-1.4]]) {
+        const w = new THREE.Mesh(wheelGeo, wheelMat);
+        w.position.set(wx, wy, wz);
+        w.castShadow = true;
+        car.add(w);
+      }
+
+      if (isPlayer) {
+        const hlMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+        for (const hx of [-0.75, 0.75]) {
+          const hl = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.22, 0.12), hlMat);
+          hl.position.set(hx, 0.95, 2.28);
+          car.add(hl);
+        }
+      }
+      return car;
+    }
+
+    // --- O'yinchi mashinasi ---
+    const player = makeCar(0x0ea5e9, true);
+    player.position.set(roadCoords[2] + 3.5, 0, roadCoords[2] - 25);
+    scene.add(player);
+
+    let speed = 0, angle = 0, score = 0, fine = 0, camMode = 0;
+    let fineCooldown = 0;
+
+    // --- AI Mashinalar (trafik) ---
+    const traffic = [];
+    const trafficColors = [0xef4444, 0xf59e0b, 0x10b981, 0xe2e8f0, 0x8b5cf6, 0xf97316];
+    for (let i = 0; i < 24; i++) {
+      const axis = i % 2 === 0 ? 'z' : 'x';
+      const dir = Math.random() > 0.5 ? 1 : -1;
+      const lane = roadCoords[Math.floor(Math.random() * roadCoords.length)] + (dir > 0 ? 3.8 : -3.8);
+      const posAlong = (Math.random() - 0.5) * (WORLD_SPAN - 40);
+
+      const mesh = makeCar(trafficColors[i % trafficColors.length], false);
+      if (axis === 'z') {
+        mesh.position.set(lane, 0, posAlong);
+        mesh.rotation.y = dir > 0 ? 0 : Math.PI;
+      } else {
+        mesh.position.set(posAlong, 0, lane);
+        mesh.rotation.y = dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+      }
+      scene.add(mesh);
+      traffic.push({ mesh, axis, dir, lane, speed: 12 + Math.random() * 8 });
+    }
+
+    // --- Boshqaruv ---
     const keys = {};
-    addEventListener('keydown', e => (keys[e.key.toLowerCase()] = true));
+    addEventListener('keydown', e => {
+      const k = e.key.toLowerCase();
+      keys[k] = true;
+      if (k === 'c') camMode = (camMode + 1) % 2;
+      if (k === 'r') {
+        player.position.set(roadCoords[2] + 3.5, 0, roadCoords[2] - 25);
+        angle = 0; speed = 0;
+      }
+    });
     addEventListener('keyup', e => (keys[e.key.toLowerCase()] = false));
 
-    let speed = 0, angle = 0, last = performance.now();
+    // --- HUD & Minimap ---
     const spdEl = document.getElementById('spd');
+    const scoreEl = document.getElementById('score');
+    const fineEl = document.getElementById('fine');
+    const lightEl = document.getElementById('lightStatus');
+    const camEl = document.getElementById('camMode');
+    const alertEl = document.getElementById('alert');
+    const mmCtx = document.getElementById('minimap').getContext('2d');
 
+    function triggerFine(msg) {
+      if (fineCooldown > 0) return;
+      fine += 50;
+      fineCooldown = 3.0;
+      alertEl.textContent = msg + ' (-50)';
+      alertEl.style.display = 'block';
+      setTimeout(() => (alertEl.style.display = 'none'), 1800);
+    }
+
+    let last = performance.now(), elapsed = 0;
     function loop(now) {
       requestAnimationFrame(loop);
       const dt = Math.min((now - last) / 1000, 0.05);
       last = now;
+      elapsed += dt;
+      if (fineCooldown > 0) fineCooldown -= dt;
 
-      // Bulutlar harakati
+      // Bulutlar
       for (const c of clouds) {
-        c.group.position.x += c.speed * dt;
-        if (c.group.position.x > 520) c.group.position.x = -520;
+        c.g.position.x += c.speed * dt;
+        if (c.g.position.x > HALF_SPAN + 220) c.g.position.x = -HALF_SPAN - 220;
       }
 
-      // Mashina fizikasi
-      if (keys['w'] || keys['arrowup']) speed += 28 * dt;
-      else if (keys['s'] || keys['arrowdown']) speed -= 32 * dt;
-      else speed *= Math.pow(0.25, dt);
+      // Svetofor sikli
+      for (const inter of intersections) {
+        const t = (elapsed + inter.phase) % 16;
+        if (t < 7) inter.state = 'GREEN';
+        else if (t < 9.5) inter.state = 'YELLOW';
+        else inter.state = 'RED';
 
-      speed = Math.max(-14, Math.min(40, speed));
-      const turn = 2.2 * Math.min(1, Math.abs(speed) / 8) * (speed >= 0 ? 1 : -1);
+        inter.rBulb.material.color.setHex(inter.state === 'RED' ? 0xef4444 : 0x334155);
+        inter.yBulb.material.color.setHex(inter.state === 'YELLOW' ? 0xfacc15 : 0x334155);
+        inter.gBulb.material.color.setHex(inter.state === 'GREEN' ? 0x22c55e : 0x334155);
+      }
+
+      // O'yinchi boshqaruvi
+      const prevX = player.position.x, prevZ = player.position.z;
+      if (keys['w'] || keys['arrowup']) speed += 32 * dt;
+      else if (keys['s'] || keys['arrowdown']) speed -= 36 * dt;
+      else speed *= Math.pow(0.22, dt);
+
+      if (keys[' ']) speed *= Math.pow(0.02, dt);
+      speed = Math.max(-14, Math.min(44, speed));
+
+      const turn = 2.35 * Math.min(1, Math.abs(speed) / 7) * (speed >= 0 ? 1 : -1);
       if (keys['a'] || keys['arrowleft']) angle += turn * dt;
       if (keys['d'] || keys['arrowright']) angle -= turn * dt;
 
-      car.rotation.y = angle;
-      car.position.x += Math.sin(angle) * speed * dt;
-      car.position.z += Math.cos(angle) * speed * dt;
+      player.rotation.y = angle;
+      player.position.x += Math.sin(angle) * speed * dt;
+      player.position.z += Math.cos(angle) * speed * dt;
 
-      // Soyani mashina atrofida ushlab turish
-      sunLight.position.set(car.position.x + 140, 180, car.position.z - 120);
-      sunLight.target.position.copy(car.position);
+      // Bino bilan to'qnashuvni qaytarish
+      for (const b of buildings) {
+        if (player.position.x > b.minX - 1.3 && player.position.x < b.maxX + 1.3 &&
+            player.position.z > b.minZ - 1.3 && player.position.z < b.maxZ + 1.3) {
+          player.position.x = prevX;
+          player.position.z = prevZ;
+          speed *= -0.35;
+        }
+      }
+
+      // Yaqin chorraha tekshiruvi
+      let nearestState = '—';
+      for (const inter of intersections) {
+        const dist = Math.hypot(player.position.x - inter.x, player.position.z - inter.z);
+        if (dist < 22) {
+          nearestState = inter.state;
+          if (inter.state === 'RED' && Math.abs(speed) > 14 && dist < 11) {
+            triggerFine('QIZIL CHIROQDA O‘TISH!');
+          }
+        }
+      }
+      if (Math.abs(speed) * 3.2 > 125) triggerFine('TEZLIK LIMITI (125 km/h)!');
+
+      // AI trafik harakati
+      for (const t of traffic) {
+        let stop = false;
+        for (const inter of intersections) {
+          const d = t.axis === 'z'
+            ? (inter.z - t.mesh.position.z) * t.dir
+            : (inter.x - t.mesh.position.x) * t.dir;
+          if (d > 4 && d < 15 && inter.state === 'RED') stop = true;
+        }
+        // O'yinchiga yaqinlashsa sekinlash
+        if (t.mesh.position.distanceTo(player.position) < 9.5) stop = true;
+
+        const v = stop ? 0 : t.speed;
+        if (t.axis === 'z') {
+          t.mesh.position.z += v * t.dir * dt;
+          if (t.mesh.position.z > HALF_SPAN) t.mesh.position.z = -HALF_SPAN;
+          if (t.mesh.position.z < -HALF_SPAN) t.mesh.position.z = HALF_SPAN;
+        } else {
+          t.mesh.position.x += v * t.dir * dt;
+          if (t.mesh.position.x > HALF_SPAN) t.mesh.position.x = -HALF_SPAN;
+          if (t.mesh.position.x < -HALF_SPAN) t.mesh.position.x = HALF_SPAN;
+        }
+      }
+
+      // Ball hisobi
+      score += Math.abs(speed) * dt * 0.4;
+
+      // Soya markazi
+      sunLight.position.set(player.position.x + 150, 210, player.position.z - 130);
+      sunLight.target.position.copy(player.position);
       sunLight.target.updateMatrixWorld();
 
       // Kamera
-      const offset = new THREE.Vector3(0, 6.2, -11.5).applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
-      camera.position.lerp(car.position.clone().add(offset), 1 - Math.exp(-8 * dt));
-      camera.lookAt(car.position.x, car.position.y + 1.4, car.position.z);
+      if (camMode === 0) {
+        const off = new THREE.Vector3(0, 6.8, -12.5).applyAxisAngle(new THREE.Vector3(0, 1, 0), angle);
+        camera.position.lerp(player.position.clone().add(off), 1 - Math.exp(-8 * dt));
+        camera.lookAt(player.position.x, player.position.y + 1.5, player.position.z);
+      } else {
+        camera.position.set(player.position.x, player.position.y + 68, player.position.z + 0.1);
+        camera.lookAt(player.position.x, player.position.y, player.position.z);
+      }
 
+      // HUD
       spdEl.textContent = Math.round(Math.abs(speed) * 3.2);
+      scoreEl.textContent = Math.floor(score);
+      fineEl.textContent = fine;
+      lightEl.textContent = nearestState;
+      camEl.textContent = camMode === 0 ? 'Orqa' : 'Yuqori';
+
+      // Mini-xarita
+      mmCtx.clearRect(0, 0, 176, 176);
+      const scale = 176 / (WORLD_SPAN + 40);
+      const toMap = v => (v + (WORLD_SPAN + 40) / 2) * scale;
+      mmCtx.strokeStyle = 'rgba(148,163,184,0.45)';
+      mmCtx.lineWidth = 3;
+      for (const c of roadCoords) {
+        mmCtx.beginPath(); mmCtx.moveTo(toMap(c), 0); mmCtx.lineTo(toMap(c), 176); mmCtx.stroke();
+        mmCtx.beginPath(); mmCtx.moveTo(0, toMap(c)); mmCtx.lineTo(176, toMap(c)); mmCtx.stroke();
+      }
+      mmCtx.fillStyle = '#f59e0b';
+      for (const t of traffic) mmCtx.fillRect(toMap(t.mesh.position.x)-2, toMap(t.mesh.position.z)-2, 4, 4);
+      mmCtx.fillStyle = '#38bdf8';
+      mmCtx.beginPath(); mmCtx.arc(toMap(player.position.x), toMap(player.position.z), 4.5, 0, Math.PI * 2); mmCtx.fill();
+
       renderer.render(scene, camera);
     }
     loop(last);
